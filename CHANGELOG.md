@@ -30,6 +30,7 @@ needs a `## <version>` section here, or its build fails.
 - Math formulas with `\text{...}` outside the math font now render in the window's fonts.
 - Snippets support `Tab` / `Shift+Tab` navigation and keep matching placeholders in sync.
 - On macOS, custom shortcuts such as `Cmd+D` no longer block typing after they run.
+- Fetched remote commits appear faded under **COMMITS** so you can inspect them before pulling.
 
 ## 0.23.8
 
