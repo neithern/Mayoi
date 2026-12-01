@@ -43,16 +43,17 @@ type headingOutline struct {
 func (a *app) headingsOf(d *document) *headingOutline {
 	o := &d.headings
 	version := d.buf.Version()
+	latex := isLaTeX(d)
 	switch {
 	case !o.read:
-		*o = readOutline(d.buf.Snapshot())
+		*o = readOutline(d.buf.Snapshot(), latex)
 		o.version, o.read = version, true
 	case o.version != version && !o.reading:
 		o.reading = true
 		snap := d.buf.Snapshot()
 		bg.Go(func() {
 			defer recoverCrash()
-			n := readOutline(snap)
+			n := readOutline(snap, latex)
 			n.version, n.read = version, true
 			a.post(func() {
 				*o = n
@@ -65,7 +66,20 @@ func (a *app) headingsOf(d *document) *headingOutline {
 
 // readOutline reads the outline of the headings of a Markdown text, with
 // the text each shows.
-func readOutline(snap ui.TextSnapshot) headingOutline {
+func readOutline(snap ui.TextSnapshot, latex bool) headingOutline {
+	if latex {
+		// A section's title reads by its marks, as a formula does not.
+		o := outlineOf(symbols.FindLaTeX(snap))
+		o.labels = make([]string, len(o.heads))
+		for i, h := range o.heads {
+			if label := latexPlainHeading(h.Name); label != "" {
+				o.labels[i] = label
+			} else {
+				o.labels[i] = h.Name
+			}
+		}
+		return o
+	}
 	o := outlineOf(symbols.Find(snap, true))
 	o.labels = headingLabels(snap, o.heads)
 	return o
@@ -225,7 +239,7 @@ func readingLine(d *editor) int {
 // in, after the file's name, and nil for another document, one without
 // headings, or a place before the first.
 func (a *app) headingCrumbs(d *editor) (*headingOutline, []int) {
-	if d == nil || !isMarkdown(d.document) || d.preview != nil && d.preview.markdown == nil {
+	if d == nil || (!isMarkdown(d.document) && !isLaTeX(d.document)) || d.preview != nil && d.preview.markdown == nil {
 		return nil, nil
 	}
 	o := a.headingsOf(d.document)

@@ -357,7 +357,7 @@ func TestHeadingLabels(t *testing.T) {
 	}
 	src.WriteString("[ref]: https://a.example\n[collapsed]: https://b.example\n[shortcut]: <https://c.example>\n[^note]: a footnote\n")
 	snap := ui.NewTextBuffer(src.String()).Snapshot()
-	o := readOutline(snap)
+	o := readOutline(snap, false)
 	if len(o.heads) != len(cases) {
 		t.Fatalf("%d headings, want %d", len(o.heads), len(cases))
 	}

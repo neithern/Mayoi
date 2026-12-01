@@ -119,6 +119,9 @@ type markdownInline struct {
 	// lowered, which shows smaller.
 	underline, small bool
 	script           int8
+	// tone is the theme color the text takes, as LaTeX's \color names
+	// one, 0 for the text's own.
+	tone uint8
 	// dark and light are the pictures of a <picture> for the dark theme
 	// and the light one, which show in its place in them.
 	dark, light *markdownInline
@@ -248,6 +251,9 @@ type markdownBlock struct {
 	// whose corners are round.
 	table, row int
 	last       bool
+	// colSpans is how many columns of a table each of its cells spans,
+	// nil when they span one, as \multicolumn asks.
+	colSpans []int
 	// alert is the kind of the alert the block is in, and alertAt the
 	// depth of its quote.
 	alert   markdownAlert
@@ -287,11 +293,17 @@ type markdownBlock struct {
 	align ui.Align
 	// diagram is the diagram a block of Mermaid draws, or why it could not.
 	diagram *mermaidDiagram
-	// formula is the formula a block of math draws, or why it could not.
-	formula *mathFormula
+	// formula is the formula a block of math draws, or why it could not,
+	// and equation its number, as (1), drawn at its right.
+	formula  *mathFormula
+	equation string
 }
 
 func isMarkdown(d *document) bool { return d.markdown || isMarkdownPath(d.path) }
+
+// isBuiltinMarkdown reports whether a document renders in Mayoi's built-in
+// Reading view (Markdown, Org-mode, or LaTeX).
+func isBuiltinMarkdown(d *document) bool { return isMarkdown(d) || isOrg(d) || isLaTeX(d) }
 
 // asMarkdown has an untitled document shown as Markdown, as a preview
 // command run on it asks.
@@ -322,7 +334,7 @@ func isMarkdownPath(path string) bool {
 }
 
 func canPreview(d *document) bool {
-	if isSVG(d) || isMarkdown(d) || isOrg(d) || isMermaid(d) || isJSONL(d) {
+	if isSVG(d) || isMarkdown(d) || isOrg(d) || isLaTeX(d) || isMermaid(d) || isJSONL(d) {
 		return true
 	}
 	p, _ := previewOf(d)
@@ -1700,7 +1712,14 @@ func markdownSlug(s string) string {
 func markdownColumns(rows []markdownBlock, size float32, measure func(r markdownInline, head bool) float32) []float32 {
 	var cols []float32
 	for _, row := range rows {
+		// col is the column a cell starts at: a cell that spans several
+		// shares its width among them.
+		col := 0
 		for i, cell := range row.cells {
+			span := 1
+			if i < len(row.colSpans) && row.colSpans[i] > 1 {
+				span = row.colSpans[i]
+			}
 			// w is the widest of its lines, line the one measured.
 			w, line := float32(0), float32(0)
 			for _, r := range cell {
@@ -1725,10 +1744,18 @@ func markdownColumns(rows []markdownBlock, size float32, measure func(r markdown
 				}
 			}
 			w = max(w, line)
-			if i >= len(cols) {
+			for len(cols) < col+span {
 				cols = append(cols, 0)
 			}
-			cols[i] = max(cols[i], w)
+			if span == 1 {
+				cols[col] = max(cols[col], w)
+			} else {
+				// Each column it spans is as wide as its share of it.
+				for k := range span {
+					cols[col+k] = max(cols[col+k], w/float32(span))
+				}
+			}
+			col += span
 		}
 	}
 	for i, w := range cols {
@@ -1748,7 +1775,7 @@ func markdownMerge(runs []markdownInline) []markdownInline {
 			l := &out[n-1]
 			if r.bitmap == nil && l.bitmap == nil && r.math == nil && l.math == nil && r.image == "" && l.image == "" && r.link == l.link && r.kind == l.kind &&
 				r.bold == l.bold && r.italic == l.italic && r.strike == l.strike && r.mark == l.mark && r.code == l.code && r.raw == l.raw && r.tag == l.tag && r.missing == l.missing &&
-				r.underline == l.underline && r.small == l.small && r.script == l.script {
+				r.underline == l.underline && r.small == l.small && r.script == l.script && r.tone == l.tone {
 				l.text += r.text
 				continue
 			}
@@ -1851,18 +1878,60 @@ func markdownCode(code, language string) []markdownInline {
 	return out
 }
 
-// followMarkdown debounces edits and drops results superseded or closed while parsing.
-func (a *app) followMarkdown(v *viewer) {
-	d, m := v.doc, v.markdown
-	ver := d.buf.Version()
+// markdownStyle returns the active Mermaid theme and math toggle from prefs.
+func (a *app) markdownStyle() (*mermaidStyle, bool) {
 	var want *mermaidStyle
 	if a.prefs().PreviewMermaid {
 		st := a.mermaidStyle()
 		want = &st
 	}
-	// The diagrams are drawn anew in another theme, or not drawn.
+	return want, a.prefs().PreviewMath
+}
+
+// styleMatches reports whether m was last parsed with the same Mermaid and math
+// settings.
+func (m *markdownPreview) styleMatches(want *mermaidStyle, math bool) bool {
 	same := want == nil && m.mermaid == nil || want != nil && m.mermaid != nil && *want == *m.mermaid
-	same = same && m.math == a.prefs().PreviewMath
+	return same && m.math == math
+}
+
+// snapshotCache returns a worker-owned copy of m's cache for the given style.
+func (m *markdownPreview) snapshotCache(want *mermaidStyle, math bool) *markdownCache {
+	cache := &markdownCache{
+		images:   maps.Clone(m.cache.images),
+		code:     maps.Clone(m.cache.code),
+		arrived:  m.cache.arrived,
+		mermaid:  want,
+		math:     math,
+		formulas: maps.Clone(m.cache.formulas),
+	}
+	if want != nil && m.cache.mermaid != nil && *want == *m.cache.mermaid {
+		cache.diagrams = maps.Clone(m.cache.diagrams)
+	}
+	return cache
+}
+
+// markdownSlugs indexes every heading slug and anchor in blocks by block index.
+func markdownSlugs(blocks []markdownBlock) map[string]int {
+	slugs := map[string]int{}
+	for i, b := range blocks {
+		if b.slug != "" {
+			slugs[b.slug] = i
+		}
+		for _, anchor := range b.anchors {
+			slugs[anchor] = i
+		}
+	}
+	return slugs
+}
+
+// followMarkdown debounces edits and drops results superseded or closed while parsing.
+func (a *app) followMarkdown(v *viewer) {
+	d, m := v.doc, v.markdown
+	ver := d.buf.Version()
+	want, wantMath := a.markdownStyle()
+	// The diagrams are drawn anew in another theme, or not drawn.
+	same := m.styleMatches(want, wantMath)
 	// Idle keeps the loaded version; debouncing keeps its timer; running keeps one
 	// worker; running+dirty advances the generation and schedules after that worker.
 	if (m.pending || v.loaded && v.version == ver && !m.refetch) && m.observed == ver && m.path == d.path && same {
@@ -1873,7 +1942,7 @@ func (a *app) followMarkdown(v *viewer) {
 	}
 	first := m.generation.Load() == 0
 	generation := m.generation.Add(1)
-	m.observed, m.path, m.mermaid, m.math = ver, d.path, want, a.prefs().PreviewMath
+	m.observed, m.path, m.mermaid, m.math = ver, d.path, want, wantMath
 	m.pending = true
 	if v.wait != nil {
 		v.wait.Stop()
@@ -1891,25 +1960,19 @@ func (a *app) followMarkdown(v *viewer) {
 		m.running, m.refetch = true, false
 		source, path, workspace := []byte(d.buf.String()), d.path, a.folder()
 		// Give the worker its own cache snapshot; publish it on the UI thread.
-		math := m.math
-		cache := &markdownCache{images: maps.Clone(m.cache.images), code: maps.Clone(m.cache.code), arrived: m.cache.arrived, mermaid: want,
-			math: math, formulas: maps.Clone(m.cache.formulas)}
-		if want != nil && m.cache.mermaid != nil && *want == *m.cache.mermaid {
-			cache.diagrams = maps.Clone(m.cache.diagrams)
-		}
+		cache := m.snapshotCache(want, m.math)
+		latex := isLaTeX(d)
 		bg.Go(func() {
 			defer recoverCrash()
 			root := markdownRoot(path, workspace)
-			blocks := parseMarkdown(source, path, root, func() bool { return m.generation.Load() == generation }, cache)
-			slugs := map[string]int{}
-			for i, b := range blocks {
-				if b.slug != "" {
-					slugs[b.slug] = i
-				}
-				for _, anchor := range b.anchors {
-					slugs[anchor] = i
-				}
+			alive := func() bool { return m.generation.Load() == generation }
+			var blocks []markdownBlock
+			if latex {
+				blocks = parseLaTeX(source, path, root, alive, cache)
+			} else {
+				blocks = parseMarkdown(source, path, root, alive, cache)
 			}
+			slugs := markdownSlugs(blocks)
 			words, minutes := markdownWords(blocks)
 			a.post(func() {
 				m.running, m.pending = false, false
@@ -1953,6 +2016,20 @@ func (a *app) markdownSpan(r markdownInline, color ui.Color, size float32, block
 		span.Weight = 700
 	}
 	if r.raw || r.image != "" && r.bitmap == nil {
+		span.Color = p.muted
+	}
+	// A color the text asks for, as LaTeX's \color, takes the theme's
+	// own for it.
+	switch r.tone {
+	case toneRed:
+		span.Color = p.dangerFg
+	case toneBlue:
+		span.Color = p.accent
+	case toneGreen:
+		span.Color = p.addedFg
+	case toneOrange:
+		span.Color = p.modifiedFg
+	case toneMuted:
 		span.Color = p.muted
 	}
 	if r.image != "" && r.bitmap == nil && !blockCode {
@@ -2049,7 +2126,10 @@ func (a *app) markdownTableColumns(m *markdownPreview, first int, font ui.Font) 
 	// The first rows of a long table tell its columns well enough, for
 	// less to shape in the frame it comes into view.
 	last := first
-	for last+1 < len(m.blocks) && last-first < 200 && m.blocks[last+1].kind == markdownTable && m.blocks[last+1].table == first {
+	// A table's header row is a block of its own kind, and the body's
+	// rows are of another: both are of the table it starts.
+	for last+1 < len(m.blocks) && last-first < 200 &&
+		(m.blocks[last+1].kind == markdownTable || m.blocks[last+1].kind == markdownTableHeader) && m.blocks[last+1].table == first {
 		last++
 	}
 	cols := markdownColumns(m.blocks[first:last+1], font.Size, func(r markdownInline, head bool) float32 {
@@ -2339,6 +2419,13 @@ func (a *app) markdownMathBlock(c *ui.Context, b markdownBlock, size, width floa
 	over := block.Hovered()
 	block.Children(func() {
 		ui.Box(c).Width(w).Height(h).Label(markdownRunsText(b.runs)).Draw(func(pt *ui.Painter, r ui.Rect) { f.draw(pt, r, p.text) })
+		if b.equation != "" {
+			// Its number stands at the right of the block, as LaTeX sets
+			// it, over the room the formula leaves.
+			ui.Row(c).Absolute().Top(0).Bottom(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
+				ui.Text(c, b.equation).FontSize(size * 0.85).TextColor(p.muted).SingleLine()
+			})
+		}
 		if over {
 			ui.Row(c).Absolute().Top(0).Right(0).Background(p.editor).Radius(4).Children(func() {
 				if a.smallButton(c, iconCopy, locales.CopyCode()) {
@@ -2723,11 +2810,25 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 	width = min(width, total)
 	const r = 6
 	ui.Row(c).Width(width).MaxWidthPercent(100).AlignItems(ui.Stretch).Children(func() {
+		// col is the column the cell starts at; a cell that spans several
+		// is as wide as all of them.
+		col := 0
 		for k, cell := range b.cells {
-			share := 1 / float32(len(b.cells))
-			if k < len(cols) && total > 0 {
-				share = cols[k] / total
+			span := 1
+			if k < len(b.colSpans) && b.colSpans[k] > 1 {
+				span = b.colSpans[k]
 			}
+			share := float32(span) / float32(max(len(cols), 1))
+			if total > 0 {
+				sum := float32(0)
+				for c := range span {
+					if col+c < len(cols) {
+						sum += cols[col+c]
+					}
+				}
+				share = sum / total
+			}
+			col += span
 			cellBox := ui.Column(c).WidthPercent(100*share).Padding(size*0.4, size*0.75).Border(1, p.border).BorderWidth(0, 1, 1, 0)
 			if k == 0 {
 				cellBox.BorderWidth(0, 1, 1, 1)
@@ -2821,8 +2922,26 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 }
 
 func (a *app) markdownView(c *ui.Context, v *viewer, name string) {
-	a.followMarkdown(v)
+	// A preview a plugin draws is the Markdown it returned, or its tree; a
+	// document of a format Mayoi reads itself is parsed here.
+	isPlugin := v.plugin != nil
+	if !isPlugin && v.doc != nil && !isBuiltinMarkdown(v.doc) {
+		_, pr := previewOf(v.doc)
+		isPlugin = pr != nil
+	}
+	if isPlugin {
+		a.followPluginPreview(v)
+	} else {
+		a.followMarkdown(v)
+	}
 	m, p := v.markdown, a.pal
+	if isPlugin && v.err != "" && len(m.blocks) == 0 {
+		ui.Column(c.Key("plugin-preview-err")).Fill().Center().Background(p.editor).Label(locales.PreviewLabel(name)).Children(func() {
+			ui.Icon(c, iconTriangleAlert).FontSize(24).TextColor(p.faint)
+			ui.Text(c, v.err).FontSize(12.5).TextColor(p.muted).Margin(10, 0, 0, 0).MaxWidthPercent(80).TextAlign(ui.Center)
+		})
+		return
+	}
 	size := a.settings.FontSize
 	// Measure the actual body font. The column is 120 digits wide, room
 	// for tables and images while a line of prose stays short enough to
@@ -2840,7 +2959,11 @@ func (a *app) markdownView(c *ui.Context, v *viewer, name string) {
 		return
 	}
 	width := min(m.measure, max(1, v.pane.Bounds(c).W-2*textPadR))
-	a.syncMarkdown(c, v)
+	if !isPlugin {
+		a.syncMarkdown(c, v)
+	} else if len(m.sync.rows) != len(m.blocks) {
+		m.sync.rows = make([]ui.Handle, len(m.blocks))
+	}
 	list := ui.List(c.Key("markdown"), &m.list, len(m.blocks)).Bind(&v.pane).TrackScroll(&m.scroll).Fill().Background(p.editor).Label(locales.PreviewLabel(name)).Padding(editorPadY*2, textPadR, editorPadY*4, textPadR).Selectable()
 	list.HandleInput(func(ev ui.InputEvent) bool {
 		m.markdownTouched(ev)

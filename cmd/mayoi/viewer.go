@@ -628,11 +628,13 @@ func (a *app) setPreview(d *editor, on bool) {
 	}
 	if on {
 		d.preview = newPreviewViewer(d.document)
-		if isMarkdown(d.document) || isOrg(d.document) {
+		if isBuiltinMarkdown(d.document) {
 			// It opens where the text is.
 			m := &markdownPreview{}
 			m.sync.want, m.sync.placing = a.readingPlace(d), true
 			d.preview.markdown = m
+		} else if _, pr := previewOf(d.document); pr != nil && pr.Output == "markdown" {
+			d.preview.markdown = &markdownPreview{}
 		}
 		if t := d.preview.jsonl; t != nil {
 			// It opens at the row of the caret's line.
@@ -640,7 +642,7 @@ func (a *app) setPreview(d *editor, on bool) {
 		}
 	} else {
 		place := float32(-1)
-		if m := d.preview.markdown; m != nil && m.lines > 0 {
+		if m := d.preview.markdown; m != nil && m.lines > 0 && isBuiltinMarkdown(d.document) {
 			place = m.sync.top
 		}
 		row := -1

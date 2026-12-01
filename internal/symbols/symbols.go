@@ -29,6 +29,73 @@ var declaration = regexp.MustCompile(`^(\s*)(?:(?:export|pub(?:\([^)]*\))?|publi
 // mdHeading finds a heading of Markdown.
 var mdHeading = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*#*\s*$`)
 
+// latexHeading finds a sectioning command of LaTeX.
+var latexHeading = regexp.MustCompile(`^\s*\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?(?:\[[^\]]*\])?\{([^\n]+)\}`)
+
+// headingLevels are how deep a sectioning command of LaTeX is, as the
+// marks of a Markdown heading say, 0 for one that is none.
+var headingLevels = map[string]int{
+	"part": 1, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4, "paragraph": 5, "subparagraph": 6,
+}
+
+// FindLaTeX lists the sectioning commands of a LaTeX text as the
+// headings of a Markdown one, so that go to symbol and the breadcrumbs
+// read both alike.
+func FindLaTeX(snap ui.TextSnapshot) []Symbol {
+	if snap.LineCount() > maxLines {
+		return nil
+	}
+	var out []Symbol
+	for i := range snap.LineCount() {
+		s, e := snap.LineRange(i)
+		if e-s > 400 {
+			continue
+		}
+		text := snap.Slice(s, e)
+		if strings.HasPrefix(strings.TrimSpace(text), "%") {
+			continue
+		}
+		idx := latexHeading.FindStringSubmatchIndex(text)
+		if idx == nil {
+			continue
+		}
+		level, ok := headingLevels[text[idx[2]:idx[3]]]
+		if !ok {
+			continue
+		}
+		rawTitle := text[idx[4]:idx[5]]
+		name := latexGroupTitle(rawTitle)
+		if name == "" {
+			continue
+		}
+		// Advance past any leading whitespace trimmed from the group title.
+		titleStart := idx[4] + (len(rawTitle) - len(strings.TrimLeftFunc(rawTitle, unicode.IsSpace)))
+		col := utf8.RuneCountInString(text[:titleStart])
+		out = append(out, Symbol{Line: i, Name: name, Detail: strings.Repeat("#", level), Kind: "heading", Depth: 2 * (level - 1), Col: col})
+	}
+	return out
+}
+
+// latexGroupTitle is the title of a sectioning command, up to the brace
+// that closes it, which may hold braces of its own.
+func latexGroupTitle(s string) string {
+	depth := 1
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(s[:i])
+			}
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
 // maxLines is the longest document whose symbols are listed.
 const maxLines = 200_000
 

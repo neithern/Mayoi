@@ -10,16 +10,37 @@ import (
 	"mayoi/internal/symbols"
 )
 
+const (
+	symCode uint8 = iota
+	symMarkdown
+	symLaTeX
+)
+
 // symbolCache keeps the symbols of a version of a document, which go to
 // symbol and the box of a file's name both list.
 type symbolCache struct {
 	doc     int
 	version uint64
-	// markdown is whether the symbols are the headings of a Markdown text,
-	// which the language of the document may change without its text.
-	markdown bool
-	symbols  []symbols.Symbol
-	names    []string
+	// mode is how its symbols are read: symCode, symMarkdown, or symLaTeX.
+	// The language of the document may change without its text.
+	mode    uint8
+	symbols []symbols.Symbol
+	names   []string
+}
+
+// symbolMode is how a document's symbols are read: markdownOf's, or a
+// LaTeX document's sections.
+func symbolMode(d *editor) uint8 {
+	if d == nil {
+		return symCode
+	}
+	if isLaTeX(d.document) {
+		return symLaTeX
+	}
+	if markdownOf(d) {
+		return symMarkdown
+	}
+	return symCode
 }
 
 // markdownOf reports whether a document reads as Markdown, whose symbols
@@ -36,9 +57,14 @@ func (a *app) symbolsOf(d *editor) ([]symbols.Symbol, []string) {
 		return nil, nil
 	}
 	sc := &a.quick.syms
-	version, markdown := d.buf.Version(), markdownOf(d)
-	if sc.doc != d.id || sc.version != version || sc.markdown != markdown || sc.symbols == nil {
-		found := symbols.Find(d.buf.Snapshot(), markdown)
+	version, mode := d.buf.Version(), symbolMode(d)
+	if sc.doc != d.id || sc.version != version || sc.mode != mode || sc.symbols == nil {
+		var found []symbols.Symbol
+		if mode == symLaTeX {
+			found = symbols.FindLaTeX(d.buf.Snapshot())
+		} else {
+			found = symbols.Find(d.buf.Snapshot(), mode == symMarkdown)
+		}
 		if found == nil {
 			found = []symbols.Symbol{}
 		}
@@ -46,7 +72,7 @@ func (a *app) symbolsOf(d *editor) ([]symbols.Symbol, []string) {
 		for i, s := range found {
 			names[i] = s.Name
 		}
-		sc.doc, sc.version, sc.markdown = d.id, version, markdown
+		sc.doc, sc.version, sc.mode = d.id, version, mode
 		sc.symbols, sc.names = found, names
 	}
 	return sc.symbols, sc.names

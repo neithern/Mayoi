@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -729,26 +731,76 @@ func (a *app) followPluginPreview(v *viewer) {
 			return
 		}
 		v.plugin = &pluginPreview{plugin: p, id: pr.ID, output: pr.Output}
+		if pr.Output == "markdown" && v.markdown == nil {
+			v.markdown = &markdownPreview{}
+		}
 		plugins.reg.Activate("onPreview:" + pr.ID)
 	}
 	pp := v.plugin
 	n, _ := previewGen.Load(pp.id)
 	gen, _ := n.(uint64)
-	if v.loaded && d.buf.Version() == v.version && gen == pp.gen || v.wait != nil || v.drawing {
+	var wantMermaid *mermaidStyle
+	wantMath := false
+	styleSame := true
+	refetch := false
+	if pp.output == "markdown" {
+		if v.markdown == nil {
+			v.markdown = &markdownPreview{}
+		}
+		m := v.markdown
+		wantMermaid, wantMath = a.markdownStyle()
+		styleSame = m.styleMatches(wantMermaid, wantMath)
+		refetch = m.refetch
+		if m.cache.arrived == nil {
+			m.cache.arrived = func() { a.post(func() { m.refetch = true }) }
+		}
+	}
+	if v.loaded && d.buf.Version() == v.version && gen == pp.gen && styleSame && !refetch || v.wait != nil || v.drawing {
 		return
 	}
 	render := func() {
 		v.wait = nil
+		if !slices.Contains(a.docs, d) {
+			return
+		}
 		v.drawing = true
 		v.loading++
-		load, ver, text, file := v.loading, d.buf.Version(), d.buf.String(), d.path
+		load, ver, text, file, workspace := v.loading, d.buf.Version(), d.buf.String(), d.path, a.folder()
+		md := v.markdown
+		var cache *markdownCache
+		var mdGen uint64
+		if pp.output == "markdown" && md != nil {
+			md.mermaid, md.math, md.refetch = wantMermaid, wantMath, false
+			mdGen = md.generation.Add(1)
+			cache = md.snapshotCache(wantMermaid, wantMath)
+		}
 		bg.Go(func() {
+			defer recoverCrash()
 			ctx, cancel := context.WithTimeout(context.Background(), plugin.BusyLimit)
 			defer cancel()
 			res, err := pp.plugin.Request(ctx, "preview", map[string]any{"id": pp.id, "text": text, "path": file})
+			var mdBlocks []markdownBlock
+			var mdSlugs map[string]int
+			var mdWords, mdMinutes, mdLines int
+			var mdRoot string
+			isMD := false
+			if err == nil && pp.output == "markdown" && cache != nil {
+				var s string
+				if json.Unmarshal(res, &s) == nil {
+					isMD = true
+					src := []byte(s)
+					mdRoot = markdownRoot(file, workspace)
+					mdBlocks = parseMarkdown(src, file, mdRoot, func() bool {
+						return md.generation.Load() == mdGen
+					}, cache)
+					mdSlugs = markdownSlugs(mdBlocks)
+					mdWords, mdMinutes = markdownWords(mdBlocks)
+					mdLines = bytes.Count(src, []byte{'\n'}) + 1
+				}
+			}
 			a.post(func() {
 				v.drawing = false
-				if v.loading != load {
+				if v.loading != load || !slices.Contains(a.docs, d) {
 					return
 				}
 				v.version, v.loaded, pp.gen = ver, true, gen
@@ -757,6 +809,17 @@ func (a *app) followPluginPreview(v *viewer) {
 					return
 				}
 				v.err = ""
+				if isMD && v.markdown != nil {
+					m := v.markdown
+					m.cache = *cache
+					m.root = mdRoot
+					m.blocks, m.slugs = mdBlocks, mdSlugs
+					clear(m.tables)
+					clear(m.places)
+					m.words, m.minutes, m.lines = mdWords, mdMinutes, mdLines
+					pp.tree = nil
+					return
+				}
 				var s string
 				if json.Unmarshal(res, &s) == nil {
 					switch pp.output {

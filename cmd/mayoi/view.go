@@ -1133,7 +1133,9 @@ func (a *app) breadcrumbs(c *ui.Context, col *column, t *colTab) {
 			case isMarkdown(d.document):
 				a.markdownModeButtons(c, t, d)
 			case isOrg(d.document):
-				a.orgModeButtons(c, t, d)
+				a.readingModeButtons(c, t, d, "org", locales.ShowPreview())
+			case isLaTeX(d.document):
+				a.readingModeButtons(c, t, d, "latex", "LaTeX")
 			case isJSONL(d.document):
 				a.jsonlModeButtons(c, t, d)
 			case canPreview(d.document):
@@ -1173,9 +1175,9 @@ func (a *app) previewButton(c *ui.Context, t *colTab, d *editor) {
 	}
 }
 
-// orgModeButtons choose how an Org-mode document shows: its source or its
-// Reading view, the one it shows marked.
-func (a *app) orgModeButtons(c *ui.Context, t *colTab, d *editor) {
+// readingModeButtons choose how a document with a Reading view (Org, LaTeX)
+// shows: its source or the Reading view, the one it shows marked.
+func (a *app) readingModeButtons(c *ui.Context, t *colTab, d *editor, key, rowLabel string) {
 	p := a.pal
 	reading := d.preview != nil
 	modes := []struct {
@@ -1186,11 +1188,11 @@ func (a *app) orgModeButtons(c *ui.Context, t *colTab, d *editor) {
 		{!reading, locales.MarkdownModeSource(), iconFileCode},
 		{reading, locales.MarkdownModeReading(), iconFileText},
 	}
-	ui.Row(c.Key("org-modes")).Height(crumbsH - 4).Padding(1).Gap(1).Radius(5).Background(p.hover.Alpha(0.5)).
-		AlignItems(ui.Center).Shrink(0).Label(locales.ShowPreview()).Children(func() {
+	ui.Row(c.Key(key + "-modes")).Height(crumbsH - 4).Padding(1).Gap(1).Radius(5).Background(p.hover.Alpha(0.5)).
+		AlignItems(ui.Center).Shrink(0).Label(rowLabel).Children(func() {
 		for k, m := range modes {
 			label := a.withKey(m.label, "view.togglePreview")
-			b := ui.ButtonBase(c.Key("org-mode:"+strconv.Itoa(k))).Height(crumbsH-6).Padding(0, 6).Radius(4).
+			b := ui.ButtonBase(c.Key(key+"-mode:"+strconv.Itoa(k))).Height(crumbsH-6).Padding(0, 6).Radius(4).
 				AlignItems(ui.Center).Label(label).Tooltip(label).Selected(m.on)
 			col := p.muted
 			switch {
