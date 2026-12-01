@@ -99,6 +99,8 @@ type viewer struct {
 	plugin *pluginPreview
 	// jsonl is the Table view of a file of JSON Lines.
 	jsonl *jsonlTable
+	// pdf is the rendered view of a PDF file on macOS.
+	pdf *pdfView
 }
 
 // newImageViewer makes the viewer of an image file, which load reads.
@@ -115,9 +117,13 @@ func newPreviewViewer(d *document) *viewer {
 
 func (v *viewer) name() string { return filepath.Base(v.path) }
 
-// loadImage reads and decodes the image file in the background, keeping the
-// picture shown until the new one is ready.
+// loadImage reads and decodes the image (or PDF) file in the background,
+// keeping the picture shown until the new one is ready.
 func (a *app) loadImage(v *viewer) {
+	if v.pdf != nil {
+		a.loadPDF(v)
+		return
+	}
 	v.loading++
 	n, path := v.loading, v.path
 	bg.Go(func() {
@@ -321,6 +327,9 @@ func (v *viewer) stop() {
 	if v.jsonl != nil {
 		v.jsonl.gen.Add(1)
 	}
+	if v.pdf != nil {
+		v.pdf.close()
+	}
 }
 
 // fitMargin is the room a fitted picture leaves around it, in a pane
@@ -387,6 +396,10 @@ func (v *viewer) zoomAt(s, x, y, w, h float32) {
 // zoomBy zooms a step in, or out, around the middle of the pane, or back
 // to fitted for 0.
 func (v *viewer) zoomBy(step int) {
+	if v.pdf != nil {
+		v.pdf.zoomBy(step, v.paneW)
+		return
+	}
 	w, h := v.paneW, v.paneH
 	if step == 0 || v.src == nil {
 		v.zoom, v.panX, v.panY = 0, 0, 0
@@ -478,6 +491,10 @@ func (a *app) viewerView(c *ui.Context, v *viewer, name string) {
 	}
 	if v.jsonl != nil {
 		a.jsonlView(c, v, name)
+		return
+	}
+	if v.pdf != nil {
+		a.pdfView(c, v, name)
 		return
 	}
 	p := a.pal
@@ -743,6 +760,10 @@ func (a *app) viewerStatus(c *ui.Context, v *viewer, item func(key, label, tip s
 	}
 	if v.jsonl != nil {
 		a.jsonlStatus(v, item)
+		return
+	}
+	if v.pdf != nil {
+		a.pdfStatus(v, item)
 		return
 	}
 	if m := v.markdown; m != nil {

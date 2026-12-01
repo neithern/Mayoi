@@ -355,7 +355,7 @@ func (a *app) openFileIn(col *column, at int, path string, focus bool) {
 	} else {
 		path = filepath.Clean(path)
 	}
-	if isImage(path) {
+	if isImage(path) || isPDF(path) {
 		a.openImage(col, at, path, focus)
 		return
 	}
@@ -509,7 +509,12 @@ func (a *app) openImage(col *column, at int, path string, focus bool) {
 		a.fail("%s", locales.FailOpen(filepath.Base(path), err.Error()))
 		return
 	}
-	v := newImageViewer(path)
+	var v *viewer
+	if isPDF(path) {
+		v = newPDFViewer(path)
+	} else {
+		v = newImageViewer(path)
+	}
 	a.loadImage(v)
 	if a.tree != nil {
 		a.tree.Watch(path)
@@ -925,6 +930,13 @@ func (a *app) split(down bool) {
 		}
 		return
 	case t.view != nil:
+		if t.view.pdf != nil {
+			v := newPDFViewer(t.view.path)
+			a.loadPDF(v)
+			a.addTab(nc, 0, &colTab{view: v})
+			a.activate(nc, 0, true)
+			return
+		}
 		// The same picture, fitted afresh.
 		v := newImageViewer(t.view.path)
 		v.src, v.w, v.h, v.size, v.err, v.loaded = t.view.src, t.view.w, t.view.h, t.view.size, t.view.err, t.view.loaded

@@ -742,6 +742,23 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 				a.editAll(a.copySpans)()
 			}}
 		}
+	} else if a.keyFocus == placeViewer {
+		if v := a.activeViewer(); v != nil && v.pdf != nil {
+			copyItem = &mygo.MenuItem{Label: locales.CmdEditCopy(), Accelerator: "CmdOrCtrl+C", Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.post(func() {
+					if v.pdf.selText != "" {
+						a.services.WriteClipboard(v.pdf.selText)
+					}
+				})
+			}}
+			selectAll = &mygo.MenuItem{Label: locales.CmdEditSelectAll(), Accelerator: "CmdOrCtrl+A", Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.post(func() {
+					if v.pdf.doc != nil {
+						v.pdf.setSelection(v.pdf.doc.SelectAll())
+					}
+				})
+			}}
+		}
 	}
 	installHC := item("view.installHC")
 	// Attach to Terminal in herdr-core… is not a command while hc is

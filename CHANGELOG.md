@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- On macOS, PDF files (`.pdf`) open rendered with PDFKit, with scrolling, zoom and text selection.
 - LaTeX files (`.tex`) open with a **Source / Reading View** switch beside the breadcrumbs, as Org files do.
 - The Reading view of a LaTeX file draws its sections, lists, tables, figures, code, citations and footnotes, and its math as formulas.
 - Plugin previews with `output: "markdown"` now use the full Reading view, with math, images and tables.
